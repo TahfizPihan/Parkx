@@ -1,0 +1,247 @@
+rules_version = '2';
+
+// ParkX security rules.
+//
+// Roles live in /users/{uid}.role : 'user' (driver) | 'owner' | 'admin'.
+// Users can self-register only as 'user' or 'owner'. The first admin is set by
+// hand in the Firebase console (see README). Nobody can change a role from the app.
+//
+// NOTE (MVP): slot counts are changed by the client inside a transaction. The
+// rules below bound what a client may do (one slot at a time, only on approved
+// spots), but for real money you should move booking to a Cloud Function.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ───────────── helpers ─────────────
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc(uid) {
+      return get(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function me() {
+      return userDoc(request.auth.uid).data;
+    }
+
+    function isActive() {
+      return signedIn() && me().isActive != false;
+    }
+
+    function isAdmin() {
+      return isActive() && me().role == 'admin';
+    }
+
+    function isOwnerRole() {
+      return isActive() && me().role == 'owner';
+    }
+
+    function isDriverRole() {
+      return isActive() && me().role == 'user';
+    }
+
+    function onlyChanges(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    // ───────────── users ─────────────
+    match /users/{uid} {
+      allow read: if signedIn() && (isAdmin() || request.auth.uid == uid);
+
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(
+             ['name', 'email', 'phone', 'role', 'isActive', 'createdAt'])
+        && request.resource.data.role in ['user', 'owner']
+        && request.resource.data.isActive == true
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() <= 20
+        && request.resource.data.createdAt == request.time;
+
+      // Own profile: name and phone only.
+      allow update: if signedIn() && request.auth.uid == uid && isActive()
+        && onlyChanges(['name', 'phone'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() <= 20;
+
+      // Admin: suspend / re-activate somebody else.
+      allow update: if isAdmin() && request.auth.uid != uid
+        && onlyChanges(['isActive'])
+        && request.resource.data.isActive is bool;
+
+      allow delete: if false;
+    }
+
+    // ───────────── parking spots ─────────────
+    match /parking_spots/{spotId} {
+      allow read: if signedIn() && (
+        isAdmin()
+        || resource.data.status == 'approved'
+        || resource.data.ownerId == request.auth.uid);
+
+      allow create: if isOwnerRole()
+        && request.resource.data.keys().hasOnly(
+             ['ownerId', 'ownerName', 'name', 'address', 'location',
+              'pricePerHour', 'totalSlots', 'availableSlots', 'status',
+              'isOpen', 'amenities', 'createdAt'])
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.isOpen == true
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 3
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.address is string
+        && request.resource.data.address.size() <= 250
+        && request.resource.data.location is latlng
+        && request.resource.data.pricePerHour is number
+        && request.resource.data.pricePerHour >= 1
+        && request.resource.data.pricePerHour <= 100000
+        && request.resource.data.totalSlots is int
+        && request.resource.data.totalSlots >= 1
+        && request.resource.data.totalSlots <= 1000
+        && request.resource.data.availableSlots == request.resource.data.totalSlots
+        && request.resource.data.amenities is list
+        && request.resource.data.amenities.size() <= 20
+        && request.resource.data.createdAt == request.time;
+
+      // Owner manages their own listing: open/closed, free slots, price.
+      allow update: if isOwnerRole() && resource.data.ownerId == request.auth.uid
+        && onlyChanges(['isOpen', 'availableSlots', 'pricePerHour'])
+        && request.resource.data.availableSlots is int
+        && request.resource.data.availableSlots >= 0
+        && request.resource.data.availableSlots <= resource.data.totalSlots
+        && request.resource.data.pricePerHour is number
+        && request.resource.data.pricePerHour >= 1
+        && request.resource.data.pricePerHour <= 100000
+        && request.resource.data.isOpen is bool;
+
+      // Driver booking / cancelling moves the free-slot count by exactly one.
+      allow update: if isDriverRole() && resource.data.status == 'approved'
+        && onlyChanges(['availableSlots'])
+        && request.resource.data.availableSlots is int
+        && request.resource.data.availableSlots >= 0
+        && request.resource.data.availableSlots <= resource.data.totalSlots
+        && (request.resource.data.availableSlots - resource.data.availableSlots == 1
+            || resource.data.availableSlots - request.resource.data.availableSlots == 1);
+
+      // Admin approves / rejects / suspends.
+      allow update: if isAdmin()
+        && onlyChanges(['status'])
+        && request.resource.data.status in
+             ['pending', 'approved', 'rejected', 'suspended'];
+
+      allow delete: if false;
+    }
+
+    // ───────────── bookings ─────────────
+    match /bookings/{bookingId} {
+      allow read: if signedIn() && (
+        isAdmin()
+        || resource.data.userId == request.auth.uid
+        || resource.data.ownerId == request.auth.uid);
+
+      allow create: if isDriverRole()
+        && request.resource.data.keys().hasOnly(
+             ['userId', 'userName', 'userPhone', 'ownerId', 'spotId',
+              'spotName', 'spotAddress', 'startTime', 'endTime',
+              'durationHours', 'totalAmount', 'status', 'paymentMethod',
+              'paymentStatus', 'vehicleNumber', 'createdAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'confirmed'
+        && request.resource.data.durationHours in [1, 2, 3, 4, 6, 8, 12, 24]
+        && request.resource.data.paymentMethod in ['bKash', 'Nagad', 'Cash']
+        && request.resource.data.paymentStatus ==
+             (request.resource.data.paymentMethod == 'Cash' ? 'cash_due' : 'paid')
+        && request.resource.data.vehicleNumber is string
+        && request.resource.data.vehicleNumber.size() <= 40
+        && request.resource.data.createdAt == request.time
+        // The booking must match the real spot: owner, price, availability.
+        && get(/databases/$(database)/documents/parking_spots/$(request.resource.data.spotId))
+             .data.ownerId == request.resource.data.ownerId
+        && get(/databases/$(database)/documents/parking_spots/$(request.resource.data.spotId))
+             .data.status == 'approved'
+        && get(/databases/$(database)/documents/parking_spots/$(request.resource.data.spotId))
+             .data.isOpen == true
+        && get(/databases/$(database)/documents/parking_spots/$(request.resource.data.spotId))
+             .data.availableSlots > 0
+        && request.resource.data.totalAmount ==
+             get(/databases/$(database)/documents/parking_spots/$(request.resource.data.spotId))
+               .data.pricePerHour * request.resource.data.durationHours;
+
+      // Driver cancels their own confirmed booking.
+      allow update: if isDriverRole()
+        && resource.data.userId == request.auth.uid
+        && resource.data.status == 'confirmed'
+        && onlyChanges(['status'])
+        && request.resource.data.status == 'cancelled';
+
+      // Owner completes a confirmed booking on their lot (cash is collected).
+      allow update: if isOwnerRole()
+        && resource.data.ownerId == request.auth.uid
+        && resource.data.status == 'confirmed'
+        && onlyChanges(['status', 'paymentStatus'])
+        && request.resource.data.status == 'completed'
+        && request.resource.data.paymentStatus == 'paid';
+
+      allow delete: if false;
+    }
+
+    // ───────────── payments (simulated) ─────────────
+    match /payments/{paymentId} {
+      allow read: if signedIn() && (
+        isAdmin()
+        || resource.data.userId == request.auth.uid
+        || resource.data.ownerId == request.auth.uid);
+
+      // Only together with the booking it belongs to, and for the same amount.
+      allow create: if isDriverRole()
+        && request.resource.data.keys().hasOnly(
+             ['bookingId', 'userId', 'ownerId', 'amount', 'method', 'status',
+              'transactionId', 'createdAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
+             .data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
+             .data.totalAmount == request.resource.data.amount
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
+             .data.ownerId == request.resource.data.ownerId;
+
+      allow update, delete: if false;
+    }
+
+    // ───────────── disputes ─────────────
+    match /disputes/{disputeId} {
+      allow read: if signedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+
+      allow create: if isDriverRole()
+        && request.resource.data.keys().hasOnly(
+             ['bookingId', 'userId', 'userName', 'spotName', 'message',
+              'status', 'adminNote', 'createdAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.adminNote == ''
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 5
+        && request.resource.data.message.size() <= 1000
+        && request.resource.data.createdAt == request.time
+        && get(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
+             .data.userId == request.auth.uid;
+
+      allow update: if isAdmin()
+        && onlyChanges(['status', 'adminNote'])
+        && request.resource.data.status in ['open', 'in_review', 'resolved']
+        && request.resource.data.adminNote is string
+        && request.resource.data.adminNote.size() <= 1000;
+
+      allow delete: if false;
+    }
+  }
+}
