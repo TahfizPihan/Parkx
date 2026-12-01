@@ -1,14 +1,16 @@
-# iOS setup and release
+# ParkX iOS setup
 
-ParkX is a Flutter app. iOS builds require macOS, Xcode, and an Apple developer signing setup for installation on physical devices or App Store distribution. The repository currently builds Android in CI; this guide describes preparing and building iOS locally.
+This guide is the iOS-specific counterpart to [Android setup](SETUP_ANDROID.md). **An iOS build cannot be run or signed on Windows/Linux:** you need a Mac with Xcode. The iOS project is generated from Flutter when you run the bootstrap script.
 
-## Prerequisites
+## 1. Install tools
 
-- A Mac with Xcode installed and its command-line tools initialized (`xcode-select --install`).
-- Flutter 3.27 or newer (`flutter doctor` should show Xcode/iOS toolchain ready).
-- An Apple Developer account for device signing and App Store distribution.
+Install Flutter 3.27.x and Xcode on a Mac. In Terminal run `flutter doctor`; resolve Xcode/CocoaPods issues before continuing. For a physical iPhone, configure Apple signing in Xcode (a free Apple ID can run development builds on your own device with limitations; App Store/TestFlight distribution requires the appropriate Apple Developer setup).
 
-## Generate and configure the iOS project
+## 2. Configure Firebase
+
+In the same Firebase project, register an **iOS app** with bundle ID `com.parkx.parkx`. Enable Email/Password Authentication and Firestore if not already done. Copy values from Firebase project settings to `env.json` based on `env.example.json`. This app reads Firebase options from Dart defines, so `GoogleService-Info.plist` is not currently required by the app initialization code.
+
+## 3. Generate and run the iOS project
 
 From the repository root on macOS:
 
@@ -16,21 +18,19 @@ From the repository root on macOS:
 flutter pub get
 dart run tool/bootstrap_ios.dart
 cp env.example.json env.json
+# Edit env.json with Firebase values
+open ios/Runner.xcworkspace
 ```
 
-Register an iOS app in the same Firebase project using the bundle identifier `com.parkx.parkx`. Fill in `env.json` with the Firebase options used by `lib/services/firebase_config.dart`. Configure the matching Firebase iOS app in Firebase Console; do not commit private credentials or local environment files.
-
-Open `ios/Runner.xcworkspace` in Xcode to select your development team, configure signing, and set the bundle identifier if you use a different registered identifier. Review the generated `Info.plist` location permission message before shipping.
-
-## Run and build
+In Xcode, select the Runner target, set the bundle identifier to `com.parkx.parkx`, choose your Team under **Signing & Capabilities**, and connect/select your iPhone. Then run:
 
 ```bash
+flutter devices
 flutter run --dart-define-from-file=env.json
-flutter build ios --release --no-codesign --dart-define-from-file=env.json
 ```
 
-The no-codesign build is for compile validation only. To install on a device or distribute through TestFlight/App Store, configure signing in Xcode or use the appropriate Apple distribution workflow.
+To build locally for a device, use Xcode signing or run `flutter build ios --release --dart-define-from-file=env.json` after configuring signing. `--no-codesign` can validate a build but cannot install it on a phone.
 
-## Updating an installed app
+## Updating
 
-For App Store/TestFlight distribution, publish a new build with the same bundle identifier, a higher build number (`+N` in `pubspec.yaml`), and valid signing; users update through TestFlight or the App Store. A locally signed app must be updated with a compatible signing identity. ParkX does not currently have an in-app updater or an iOS CI release workflow.
+Keep the bundle identifier and signing identity the same, and increment the build number (`+N`) in `pubspec.yaml`. TestFlight/App Store builds are updated through their respective Apple distribution channels. ParkX currently has no iOS CI release workflow.

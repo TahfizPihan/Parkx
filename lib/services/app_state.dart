@@ -5,25 +5,26 @@ import 'package:flutter/foundation.dart';
 
 import '../core/constants.dart';
 import '../models/models.dart';
+import 'identity_repository.dart';
 import 'repository.dart';
 
 /// Holds the signed-in user and their Firestore profile (role).
 class AppState extends ChangeNotifier {
-  AppState(this._repo, {FirebaseAuth? auth})
-      : _auth = auth ?? FirebaseAuth.instance {
+  AppState(this._repo, {FirebaseAuth? auth, IdentityRepository? identityRepo})
+      : _auth = auth ?? FirebaseAuth.instance,
+        _identityRepo = identityRepo ?? IdentityRepository() {
     _authSub = _auth.authStateChanges().listen(_onAuthChanged);
   }
 
   final Repository _repo;
   final FirebaseAuth _auth;
+  final IdentityRepository _identityRepo;
   StreamSubscription<User?>? _authSub;
   StreamSubscription<UserProfile?>? _profileSub;
 
   User? firebaseUser;
   UserProfile? profile;
   bool initializing = true;
-
-  /// One-shot message for the login screen (e.g. "account suspended").
   String? notice;
 
   void _onAuthChanged(User? user) {
@@ -31,13 +32,11 @@ class AppState extends ChangeNotifier {
     _profileSub = null;
     firebaseUser = user;
     profile = null;
-
     if (user == null) {
       initializing = false;
       notifyListeners();
       return;
     }
-
     _profileSub = _repo.watchProfile(user.uid).listen((p) {
       if (p != null && !p.isActive) {
         notice = 'This account has been suspended. Please contact support.';
@@ -62,8 +61,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> signIn(String email, String password) async {
     try {
-      await _auth.signInWithEmailAndPassword(
-          email: email.trim(), password: password);
+      await _auth.signInWithEmailAndPassword(email: email.trim(), password: password);
     } on FirebaseAuthException catch (e) {
       throw AppException(_authMessage(e));
     }
@@ -75,9 +73,10 @@ class AppState extends ChangeNotifier {
     required String email,
     required String password,
     required String role,
+    required String nidNumber,
+    required String drivingLicenseNumber,
+    required String ownerProofDescription,
   }) async {
-    // Only these two roles can be chosen at sign-up. Admin accounts are
-    // promoted by hand in the Firebase console (see README).
     final safeRole = role == Roles.owner ? Roles.owner : Roles.driver;
     UserCredential cred;
     try {
@@ -86,18 +85,32 @@ class AppState extends ChangeNotifier {
     } on FirebaseAuthException catch (e) {
       throw AppException(_authMessage(e));
     }
+    final uid = cred.user!.uid;
     try {
+      // Submit private details first so a failed submission cannot leave an
+      // account that appears verified or complete.
+      await _identityRepo.submit(
+        uid: uid,
+        accountRole: safeRole,
+        nidNumber: nidNumber,
+        drivingLicenseNumber: drivingLicenseNumber,
+        ownerProofDescription: ownerProofDescription,
+      );
       await _repo.createProfile(
-        uid: cred.user!.uid,
+        uid: uid,
         name: name.trim(),
         email: email.trim(),
         phone: phone.trim(),
         role: safeRole,
       );
     } catch (e) {
-      // Do not leave a login without a profile behind.
+      try {
+        await _identityRepo.removePending(uid);
+      } catch (_) {
+        // Best-effort cleanup; Firebase console can remove an orphan record.
+      }
       await cred.user?.delete();
-      throw AppException('Could not create your profile: $e');
+      throw AppException('Could not complete registration: $e');
     }
   }
 
