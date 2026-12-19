@@ -1,0 +1,38 @@
+# Render Blueprint for the backend (free plan). Not tested from this build environment:
+# check the values in the Render dashboard on first deploy.
+services:
+  - type: web
+    name: smart-parking-api
+    runtime: node
+    plan: free
+    rootDir: smart-parking/backend
+    buildCommand: npm ci
+    startCommand: node src/server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL        # paste the Neon connection string
+        sync: false
+      - key: OTP_PEPPER
+        generateValue: true
+      - key: INTERNAL_SECRET
+        generateValue: true
+      - key: SMS_PROVIDER
+        value: http              # production refuses to start with "console"
+      - key: SMS_HTTP_URL
+        sync: false
+      - key: SMS_HTTP_HEADERS
+        sync: false
+      - key: SMS_HTTP_BODY
+        sync: false
+      - key: PAYMENT_PROVIDER
+        value: sslcommerz        # production refuses to start with "mock"
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: SSLCOMMERZ_STORE_ID
+        sync: false
+      - key: SSLCOMMERZ_STORE_PASSWORD
+        sync: false
+      - key: SSLCOMMERZ_SANDBOX
+        value: "true"

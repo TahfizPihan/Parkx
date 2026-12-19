@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Parking Admin</title>
+<link rel="stylesheet" href="/admin/vendor/leaflet.css">
+<style>
+  :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f6f8f7; --brand:#0f766e; --ok:#15803d; --warn:#b45309; --bad:#dc2626; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; color:var(--ink); background:var(--bg); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 20px; background:#fff; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:16px; margin:0; color:var(--brand); }
+  nav { display:flex; gap:4px; flex:1; flex-wrap:wrap; }
+  nav button { border:0; background:none; padding:8px 12px; border-radius:8px; cursor:pointer; font:inherit; color:var(--muted); }
+  nav button.on { background:#e6f4f1; color:var(--brand); font-weight:600; }
+  main { max-width:1100px; margin:20px auto; padding:0 16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+  .stat b { display:block; font-size:22px; }
+  .stat span { color:var(--muted); font-size:12px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  .scroll { overflow-x:auto; }
+  input, select { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; width:100%; }
+  label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; }
+  .row { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:12px; }
+  button.primary { background:var(--brand); color:#fff; border:0; padding:9px 16px; border-radius:8px; cursor:pointer; font:inherit; }
+  button.ghost { background:#fff; border:1px solid var(--line); padding:6px 10px; border-radius:8px; cursor:pointer; font:inherit; }
+  .chip { display:inline-block; padding:2px 8px; border-radius:99px; font-size:12px; background:#e2e8f0; }
+  .chip.ok { background:#dcfce7; color:var(--ok); } .chip.warn { background:#fef3c7; color:var(--warn); } .chip.bad { background:#fee2e2; color:var(--bad); }
+  #map { height:260px; border-radius:10px; margin-bottom:12px; }
+  .slots { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:10px; }
+  .slot { border:1px solid var(--line); border-radius:10px; padding:10px; font-size:12px; }
+  .slot b { font-size:14px; display:block; }
+  .slot.free { background:#f0fdf4; } .slot.held { background:#fffbeb; } .slot.occupied { background:#fef2f2; } .slot.removed { opacity:.4; }
+  #login { max-width:380px; margin:80px auto; }
+  #err { color:var(--bad); min-height:20px; margin-top:8px; }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<div id="login" class="card" hidden>
+  <h1 style="color:var(--brand)">Smart Parking Admin</h1>
+  <div id="step1">
+    <label for="phone">Admin phone number</label>
+    <input id="phone" inputmode="tel" placeholder="01712345678" autocomplete="tel">
+    <p><button class="primary" id="send">Send code</button></p>
+  </div>
+  <div id="step2" hidden>
+    <label for="code">6-digit code</label>
+    <input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+    <p><button class="primary" id="verify">Log in</button></p>
+  </div>
+  <div id="err" role="alert"></div>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <h1>Smart Parking Admin</h1>
+    <nav id="nav"></nav>
+    <button class="ghost" id="logout">Log out</button>
+  </header>
+  <main id="view"></main>
+</div>
+
+<script src="/admin/vendor/leaflet.js"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const fmt = (t) => t ? new Date(t).toLocaleString('en-GB', { dateStyle:'medium', timeStyle:'short' }) : '-';
+let token = null; try { token = localStorage.getItem('sp_admin_token'); } catch {}
+
+async function api(method, path, body) {
+  const res = await fetch(path, { method, headers: { 'content-type':'application/json', ...(token ? { authorization:'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) { logout(); throw new Error('Please log in again.'); }
+  if (!res.ok) throw new Error(data.error?.message || 'Request failed');
+  return data;
+}
+
+// ── login ──
+let loginPhone = '';
+function showLogin() { $('#login').hidden = false; $('#app').hidden = true; }
+$('#send').onclick = async () => {
+  $('#err').textContent = '';
+  try {
+    loginPhone = $('#phone').value;
+    const r = await api('POST', '/auth/request-otp', { phone: loginPhone });
+    if (r.is_new_user) throw new Error('This number has no account. Sign up in the app first, then ask to be made an admin.');
+    $('#step1').hidden = true; $('#step2').hidden = false;
+    if (r.dev_code) $('#err').textContent = 'Dev mode code: ' + r.dev_code;
+  } catch (e) { $('#err').textContent = e.message; }
+};
+$('#verify').onclick = async () => {
+  $('#err').textContent = '';
+  try {
+    const r = await api('POST', '/auth/verify-otp', { phone: loginPhone, code: $('#code').value });
+    if (r.user.role !== 'admin') throw new Error('This account is not an admin.');
+    token = r.token; try { localStorage.setItem('sp_admin_token', token); } catch {}
+    start();
+  } catch (e) { $('#err').textContent = e.message; }
+};
+function logout() { token = null; try { localStorage.removeItem('sp_admin_token'); } catch {} showLogin(); }
+$('#logout').onclick = async () => { try { await api('POST', '/auth/logout'); } catch {} logout(); };
+
+// ── tabs ──
+const tabs = { overview:'Overview', lots:'Parking lots', occupancy:'Occupancy', bookings:'Bookings', payments:'Payments' };
+let current = 'overview';
+function nav() {
+  $('#nav').innerHTML = Object.entries(tabs).map(([k, v]) => `<button data-k="${k}" class="${k === current ? 'on' : ''}">${v}</button>`).join('');
+  document.querySelectorAll('#nav button').forEach((b) => b.onclick = () => { current = b.dataset.k; nav(); render(); });
+}
+async function start() { $('#login').hidden = true; $('#app').hidden = false; nav(); render(); }
+async function render() {
+  const v = $('#view'); v.innerHTML = '<p class="muted">Loading...</p>';
+  try { await views[current](v); } catch (e) { v.innerHTML = `<div class="card">${esc(e.message)}</div>`; }
+}
+const chip = (s) => `<span class="chip ${{completed:'ok',active:'ok',paid:'ok',succeeded:'ok',held:'warn',checked_out:'warn',pending:'warn',no_show:'bad',cancelled_late:'bad',failed:'bad',expired:'bad'}[s] || ''}">${esc(s.replace('_',' '))}</span>`;
+
+const views = {
+  async overview(v) {
+    const [lots, st] = await Promise.all([api('GET', '/admin/lots'), api('GET', '/admin/stats')]);
+    const L = lots.lots, sum = (k) => L.reduce((a, l) => a + l[k], 0);
+    v.innerHTML = `<div class="grid">
+      ${[['Parking lots', L.filter(l=>l.is_active).length], ['Total slots', sum('total_slots')], ['Occupied or held now', sum('occupied_slots')], ['Free now', sum('available_slots')], ['Revenue today (Tk)', st.revenue_today], ['Revenue total (Tk)', st.revenue_total]]
+        .map(([k, n]) => `<div class="card stat"><b>${n}</b><span>${k}</span></div>`).join('')}</div>
+      <div class="card"><div class="scroll"><table><tr><th>Lot</th><th>Total</th><th>Occupied</th><th>Free</th><th>Rate</th></tr>
+      ${L.map((l) => `<tr><td>${esc(l.name)} ${l.is_active ? '' : '<span class="chip bad">inactive</span>'}</td><td>${l.total_slots}</td><td>${l.occupied_slots}</td><td>${l.available_slots}</td><td>Tk ${l.rate_per_block} / ${l.block_minutes} min</td></tr>`).join('')}
+      </table></div></div>`;
+  },
+
+  async lots(v) {
+    const { lots } = await api('GET', '/admin/lots');
+    v.innerHTML = `<div class="card"><h3 id="formTitle" style="margin-top:0">Add parking lot</h3>
+      <div id="map"></div>
+      <div class="row">
+        <div><label>Name</label><input id="f_name"></div>
+        <div><label>Address / landmark</label><input id="f_address"></div>
+      </div>
+      <div class="row">
+        <div><label>Latitude (click the map)</label><input id="f_lat"></div>
+        <div><label>Longitude</label><input id="f_lng"></div>
+        <div><label>Total slots</label><input id="f_slots" type="number" min="1"></div>
+        <div><label>Rate (Tk per block)</label><input id="f_rate" type="number" min="1" value="20"></div>
+        <div><label>Block (minutes)</label><input id="f_block" type="number" min="1" value="30"></div>
+      </div>
+      <button class="primary" id="save">Save lot</button> <button class="ghost" id="reset" hidden>Cancel edit</button>
+      <span id="formMsg" class="muted"></span></div>
+      <div class="card"><div class="scroll"><table><tr><th>Name</th><th>Slots</th><th>Rate</th><th>Status</th><th></th></tr>
+      ${lots.map((l) => `<tr><td>${esc(l.name)}<br><span class="muted">${esc(l.address)}</span></td><td>${l.occupied_slots} / ${l.total_slots}</td><td>Tk ${l.rate_per_block} / ${l.block_minutes} min</td><td>${l.is_active ? '<span class="chip ok">active</span>' : '<span class="chip bad">inactive</span>'}</td>
+      <td><button class="ghost" data-edit="${esc(l.id)}">Edit</button> <button class="ghost" data-toggle="${esc(l.id)}" data-on="${l.is_active}">${l.is_active ? 'Deactivate' : 'Activate'}</button></td></tr>`).join('')}
+      </table></div></div>`;
+
+    const map = L.map('map').setView([23.78, 90.41], 12);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+    let pin = null, editing = null;
+    const setPin = (lat, lng) => { $('#f_lat').value = (+lat).toFixed(6); $('#f_lng').value = (+lng).toFixed(6); pin ? pin.setLatLng([lat, lng]) : (pin = L.marker([lat, lng]).addTo(map)); };
+    map.on('click', (e) => setPin(e.latlng.lat, e.latlng.lng));
+    const resetForm = () => { editing = null; $('#formTitle').textContent = 'Add parking lot'; $('#reset').hidden = true; ['name','address','lat','lng','slots'].forEach((k) => $('#f_' + k).value = ''); };
+    $('#reset').onclick = resetForm;
+    document.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => {
+      const l = lots.find((x) => x.id === b.dataset.edit); editing = l.id;
+      $('#formTitle').textContent = 'Edit ' + l.name; $('#reset').hidden = false;
+      $('#f_name').value = l.name; $('#f_address').value = l.address; $('#f_slots').value = l.total_slots; $('#f_rate').value = l.rate_per_block; $('#f_block').value = l.block_minutes;
+      setPin(l.lat, l.lng); map.setView([l.lat, l.lng], 15); scrollTo(0, 0);
+    });
+    document.querySelectorAll('[data-toggle]').forEach((b) => b.onclick = async () => {
+      try { await api('PATCH', '/admin/lots/' + b.dataset.toggle, { is_active: b.dataset.on !== 'true' }); render(); } catch (e) { alert(e.message); }
+    });
+    $('#save').onclick = async () => {
+      const body = { name: $('#f_name').value, address: $('#f_address').value, lat: $('#f_lat').value, lng: $('#f_lng').value, total_slots: $('#f_slots').value, rate_per_block: $('#f_rate').value, block_minutes: $('#f_block').value };
+      try { editing ? await api('PATCH', '/admin/lots/' + editing, body) : await api('POST', '/admin/lots', body); render(); }
+      catch (e) { $('#formMsg').textContent = ' ' + e.message; }
+    };
+  },
+
+  async occupancy(v) {
+    const { lots } = await api('GET', '/admin/lots');
+    v.innerHTML = `<div class="card"><label>Parking lot</label><select id="lotSel">${lots.map((l) => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('')}</select></div><div id="occ"></div>`;
+    const load = async () => {
+      if (!lots.length) { $('#occ').innerHTML = '<p class="muted">No lots yet.</p>'; return; }
+      const o = await api('GET', '/admin/lots/' + $('#lotSel').value + '/occupancy');
+      $('#occ').innerHTML = `<div class="card"><div class="slots">${o.slots.map((s) => `<div class="slot ${s.state}"><b>${esc(s.label)}</b>${esc(s.state)}${s.full_name ? `<br>${esc(s.full_name)}<br>${esc(s.plate_number)}<br>${esc(s.phone)}` : ''}</div>`).join('')}</div></div>`;
+    };
+    $('#lotSel').onchange = load; load();
+  },
+
+  async bookings(v) {
+    const { bookings } = await api('GET', '/admin/bookings');
+    v.innerHTML = `<div class="card"><div class="scroll"><table><tr><th>Created</th><th>Driver</th><th>Lot / slot</th><th>Type</th><th>Status</th><th>Due (Tk)</th></tr>
+      ${bookings.map((b) => `<tr><td>${fmt(b.created_at)}</td><td>${esc(b.full_name)}<br><span class="muted">${esc(b.phone)} · ${esc(b.plate_number)}</span></td><td>${esc(b.lot_name)} / ${esc(b.slot)}</td><td>${esc(b.type)}</td><td>${chip(b.status)}</td><td>${b.amount_due || '-'}${b.paid_at ? ' <span class="chip ok">paid</span>' : ''}</td></tr>`).join('')}
+      </table></div></div>`;
+  },
+
+  async payments(v) {
+    const { payments } = await api('GET', '/admin/payments');
+    v.innerHTML = `<div class="card"><div class="scroll"><table><tr><th>Time</th><th>Driver</th><th>Lot</th><th>Method</th><th>Amount</th><th>Status</th><th>Receipt</th></tr>
+      ${payments.map((p) => `<tr><td>${fmt(p.paid_at || p.created_at)}</td><td>${esc(p.full_name)}<br><span class="muted">${esc(p.phone)}</span></td><td>${esc(p.lot_name)}</td><td>${esc(p.method)}</td><td>Tk ${p.amount}</td><td>${chip(p.status)}${p.failure_reason ? `<br><span class="muted">${esc(p.failure_reason)}</span>` : ''}</td><td>${esc(p.receipt_no || '-')}</td></tr>`).join('')}
+      </table></div></div>`;
+  },
+};
+
+if (token) start(); else showLogin();
+</script>
+</body>
+</html>
