@@ -1,0 +1,72 @@
+name: Smart Parking build APK
+
+on:
+  push:
+    branches: [main, smart-parking]
+    tags: ['smartparking-v*']
+    paths: ['smart-parking/app/**', '.github/workflows/smart-parking-build-apk.yml']
+  pull_request:
+    paths: ['smart-parking/app/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to attach the APK to a GitHub Release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: smart-parking/app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+
+      - name: Check API address
+        env:
+          API_BASE: ${{ secrets.API_BASE }}
+        run: |
+          if [ -z "$API_BASE" ]; then
+            echo "::error::Add the repository secret API_BASE (your deployed backend URL, e.g. https://smart-parking-api.onrender.com). See README."
+            exit 1
+          fi
+
+      - run: flutter pub get
+      - name: Analyze (errors fail the build)
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - run: flutter test
+      - name: Create Android project
+        run: dart run tool/bootstrap_android.dart
+
+      - name: Build release APK
+        env:
+          API_BASE: ${{ secrets.API_BASE }}
+        run: |
+          flutter build apk --release --dart-define=API_BASE="$API_BASE"
+          cp build/app/outputs/flutter-apk/app-release.apk SmartParking.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmartParking-apk
+          path: smart-parking/app/SmartParking.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('smartparking-build-{0}', github.run_number) }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Smart Parking app build {0}', github.run_number) }}
+          prerelease: ${{ github.ref_type != 'tag' }}
+          files: smart-parking/app/SmartParking.apk

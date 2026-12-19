@@ -1,0 +1,22 @@
+# Calls the backend every 5 minutes so "slot expiring" and "booking expired" notifications go out
+# even when a free host has put the server to sleep. Booking rules stay correct without it.
+# GitHub may delay scheduled runs and pauses them after 60 days without repository activity.
+name: Smart Parking tick
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    if: ${{ vars.ENABLE_TICK == 'true' }}
+    steps:
+      - name: Call /internal/tick
+        env:
+          API_BASE: ${{ secrets.API_BASE }}
+          INTERNAL_SECRET: ${{ secrets.INTERNAL_SECRET }}
+        run: |
+          curl --fail --silent --show-error --max-time 90 --retry 2 \
+            -X POST -H "x-internal-secret: $INTERNAL_SECRET" "$API_BASE/internal/tick"
