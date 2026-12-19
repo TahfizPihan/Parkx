@@ -1,6 +1,6 @@
 # Smart Parking App (Bangladesh)
 
-> This folder lives inside the Parkx repository on the `smart-parking` branch. Workflows are in `/.github/workflows/smart-parking-*.yml`. On Render, create a Web Service by hand (Root Directory `smart-parking/backend`, Build `npm ci`, Start `node src/server.js`), or point a Blueprint at `smart-parking/render.yaml`.
+> This folder lives inside the Parkx repository (merged into `main`). Workflows are in `/.github/workflows/smart-parking-*.yml`. On Render, create a Web Service by hand (Root Directory `smart-parking/backend`, Build `npm ci`, Start `node src/server.js`), or point a Blueprint at `smart-parking/render.yaml`.
 
 Parking booking with OTP login, OpenStreetMap, live billing (Tk 20 per 30 min, rounded up), payments and an admin panel.
 

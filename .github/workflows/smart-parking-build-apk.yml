@@ -2,7 +2,7 @@ name: Smart Parking build APK
 
 on:
   push:
-    branches: [smart-parking]
+    branches: [main, smart-parking]
     tags: ['smartparking-v*']
     paths: ['smart-parking/app/**', '.github/workflows/smart-parking-build-apk.yml']
   pull_request:
