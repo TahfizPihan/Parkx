@@ -12,7 +12,9 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: DATABASE_URL        # paste the Neon connection string
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT   # paste the service-account JSON key (keep it secret)
         sync: false
       - key: OTP_PEPPER
         generateValue: true

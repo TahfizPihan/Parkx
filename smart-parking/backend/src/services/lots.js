@@ -1,21 +1,15 @@
 import { AppError } from '../errors.js';
 import { haversineM, requireNumber, requireText } from '../util.js';
-import { expireDue } from './bookings.js';
+import { colOf, rec, recs, docId, runTx } from '../store.js';
+import { expireDue, isTaken } from './bookings.js';
 
-// A slot is taken when its booking is active, or held and the hold has not expired yet.
-// Expiry is evaluated against the clock inside the query, so a sleeping server never shows stale slots.
-export const SLOT_TAKEN = `EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id = s.id
-    AND (b.status = 'active' OR (b.status = 'held' AND b.hold_expires_at > now())))`;
-
+// Data model: parking_lots/{id} (with total_slots kept up to date) and slots/{lotId_seq}.
+// Slot taken-ness comes from slot_holds (see bookings.js).
 export function createLots({ db, config }) {
   const P = config.parking;
-
-  async function addSlots(q, lotId, fromSeq, toSeq) {
-    for (let seq = fromSeq; seq <= toSeq; seq++) {
-      await q.query(`INSERT INTO slots (lot_id, seq, label) VALUES ($1,$2,$3)`,
-        [lotId, seq, 'S-' + String(seq).padStart(2, '0')]);
-    }
-  }
+  const col = colOf(db);
+  const slotId = (lotId, seq) => `${lotId}_${seq}`;
+  const slotLabel = (seq) => 'S-' + String(seq).padStart(2, '0');
 
   function lotInput(body, partial = false) {
     const out = {};
@@ -28,104 +22,141 @@ export function createLots({ db, config }) {
     return out;
   }
 
-  const LOT_SELECT = `
-    SELECT l.*,
-      (SELECT count(*)::int FROM slots s WHERE s.lot_id = l.id AND s.is_active) AS total_slots,
-      (SELECT count(*)::int FROM slots s WHERE s.lot_id = l.id AND s.is_active AND NOT ${SLOT_TAKEN}) AS available_slots,
-      (SELECT count(*)::int FROM slots s WHERE s.lot_id = l.id AND s.is_active AND ${SLOT_TAKEN}) AS occupied_slots
-    FROM parking_lots l`;
+  // Lot as the apps see it, with live counts. `holds` = this lot's slot_holds.
+  function view(lot, holds, now = Date.now()) {
+    const occupied = holds.filter((h) => isTaken(h, now)).length;
+    return {
+      id: lot.id, name: lot.name, address: lot.address, lat: lot.lat, lng: lot.lng,
+      rate_per_block: lot.rate_per_block, block_minutes: lot.block_minutes, is_active: lot.is_active, created_at: lot.created_at,
+      total_slots: lot.total_slots, available_slots: Math.max(0, lot.total_slots - occupied), occupied_slots: occupied,
+    };
+  }
+  const holdsByLot = (holds) => {
+    const m = new Map();
+    for (const h of holds) m.set(h.lot_id, [...(m.get(h.lot_id) ?? []), h]);
+    return m;
+  };
 
-  return {
+  async function writeSlots(lotId, fromSeq, toSeq) {
+    for (let a = fromSeq; a <= toSeq; a += 400) {
+      const batch = db.batch();
+      for (let seq = a; seq <= Math.min(toSeq, a + 399); seq++) {
+        batch.set(col('slots').doc(slotId(lotId, seq)), { lot_id: lotId, seq, label: slotLabel(seq), is_active: true });
+      }
+      await batch.commit();
+    }
+  }
+
+  const self = {
     // Driver app: active lots with live availability, nearest first.
     async nearby({ lat, lng, radius_km = 10, limit = 50 }) {
       await expireDue(db, config); // keeps notifications timely; availability is correct even without it
-      const { rows } = await db.query(`${LOT_SELECT} WHERE l.is_active`);
+      const lots = recs(await col('parking_lots').where('is_active', '==', true).get());
+      const by = holdsByLot(recs(await col('slot_holds').get()));
       const hasPos = Number.isFinite(lat) && Number.isFinite(lng);
-      return rows
+      return lots
         .map((l) => ({
-          id: l.id, name: l.name, address: l.address, lat: l.lat, lng: l.lng,
-          total_slots: l.total_slots, available_slots: l.available_slots,
-          rate_per_block: l.rate_per_block, block_minutes: l.block_minutes,
+          ...view(l, by.get(l.id) ?? []),
           distance_m: hasPos ? Math.round(haversineM(lat, lng, l.lat, l.lng)) : null,
         }))
+        .map(({ is_active, created_at, occupied_slots, ...l }) => l)
         .filter((l) => l.distance_m === null || l.distance_m <= radius_km * 1000)
         .sort((a, b) => (a.distance_m ?? 0) - (b.distance_m ?? 0) || a.name.localeCompare(b.name))
         .slice(0, limit);
     },
 
     async adminList() {
-      const { rows } = await db.query(`${LOT_SELECT} ORDER BY l.created_at DESC`);
-      return rows;
+      const lots = recs(await col('parking_lots').get());
+      const by = holdsByLot(recs(await col('slot_holds').get()));
+      return lots.map((l) => view(l, by.get(l.id) ?? [])).sort((a, b) => b.created_at - a.created_at);
     },
 
     async create(body) {
       const lot = lotInput(body);
       const total = requireNumber(body.total_slots, 'total_slots', { min: 1, max: 1000, int: true });
-      return db.tx(async (q) => {
-        const { rows: [row] } = await q.query(
-          `INSERT INTO parking_lots (name, address, lat, lng, rate_per_block, block_minutes)
-           VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-          [lot.name, lot.address, lot.lat, lot.lng, lot.rate_per_block ?? P.ratePerBlock, lot.block_minutes ?? P.blockMinutes]);
-        await addSlots(q, row.id, 1, total);
-        return row;
-      });
+      const ref = col('parking_lots').doc();
+      await writeSlots(ref.id, 1, total); // slots first, so a lot is never visible without its slots
+      const data = {
+        name: lot.name, address: lot.address, lat: lot.lat, lng: lot.lng,
+        rate_per_block: lot.rate_per_block ?? P.ratePerBlock, block_minutes: lot.block_minutes ?? P.blockMinutes,
+        is_active: true, total_slots: total, booking_seq: 0, created_at: new Date(),
+      };
+      await ref.set(data);
+      return view({ id: ref.id, ...data }, []);
     },
 
     // Edit details, price, active flag and total slot count. Shrinking only removes free slots.
     async update(id, body) {
       const f = lotInput(body, true);
-      return db.tx(async (q) => {
-        const { rows: [lot] } = await q.query(`SELECT * FROM parking_lots WHERE id=$1 FOR UPDATE`, [id]);
+      if (body.is_active !== undefined) f.is_active = Boolean(body.is_active);
+      const want = body.total_slots === undefined ? null : requireNumber(body.total_slots, 'total_slots', { min: 1, max: 1000, int: true });
+      const lotId = docId(id, 'not_found', 'Parking lot not found.');
+
+      return runTx(db, async (tx) => {
+        const lot = rec(await tx.get(col('parking_lots').doc(lotId)));
+        const slots = recs(await tx.get(col('slots').where('lot_id', '==', lotId)));
+        const holds = recs(await tx.get(col('slot_holds').where('lot_id', '==', lotId)));
         if (!lot) throw new AppError(404, 'not_found', 'Parking lot not found.');
-        if (body.is_active !== undefined) f.is_active = Boolean(body.is_active);
-        const keys = Object.keys(f);
-        if (keys.length) {
-          await q.query(`UPDATE parking_lots SET ${keys.map((k, i) => `${k}=$${i + 2}`).join(', ')} WHERE id=$1`,
-            [id, ...keys.map((k) => f[k])]);
-        }
-        if (body.total_slots !== undefined) {
-          const want = requireNumber(body.total_slots, 'total_slots', { min: 1, max: 1000, int: true });
-          const { rows: [cur] } = await q.query(
-            `SELECT count(*)::int AS n, coalesce(max(seq),0)::int AS max_seq FROM slots WHERE lot_id=$1 AND is_active`, [id]);
-          if (want > cur.n) {
+
+        const patch = { ...f };
+        const holdBySlot = new Map(holds.map((h) => [h.id, h]));
+        const active = slots.filter((s) => s.is_active);
+        if (want !== null && want !== active.length) {
+          if (Math.abs(want - active.length) > 400) throw new AppError(400, 'invalid_total_slots', 'Change the slot count by at most 400 at a time.');
+          if (want > active.length) {
             // Re-activate previously removed slots first, then create new ones.
-            const { rows: back } = await q.query(
-              `UPDATE slots SET is_active=true WHERE id IN (
-                 SELECT id FROM slots WHERE lot_id=$1 AND NOT is_active ORDER BY seq LIMIT $2) RETURNING id`, [id, want - cur.n]);
-            const { rows: [m] } = await q.query(`SELECT coalesce(max(seq),0)::int AS max_seq FROM slots WHERE lot_id=$1`, [id]);
-            const still = want - cur.n - back.length;
-            if (still > 0) await addSlots(q, id, m.max_seq + 1, m.max_seq + still);
-          } else if (want < cur.n) {
-            const { rows: freed } = await q.query(
-              `UPDATE slots SET is_active=false WHERE id IN (
-                 SELECT s.id FROM slots s WHERE s.lot_id=$1 AND s.is_active AND NOT ${SLOT_TAKEN}
-                 ORDER BY s.seq DESC LIMIT $2) RETURNING id`, [id, cur.n - want]);
-            if (freed.length < cur.n - want) {
+            let need = want - active.length;
+            for (const s of slots.filter((x) => !x.is_active).sort((a, b) => a.seq - b.seq)) {
+              if (need <= 0) break;
+              tx.update(col('slots').doc(s.id), { is_active: true });
+              need--;
+            }
+            let seq = Math.max(0, ...slots.map((s) => s.seq));
+            while (need-- > 0) {
+              seq++;
+              tx.set(col('slots').doc(slotId(lotId, seq)), { lot_id: lotId, seq, label: slotLabel(seq), is_active: true });
+            }
+          } else {
+            const free = active.filter((s) => !holdBySlot.has(s.id) || !isTaken(holdBySlot.get(s.id))).sort((a, b) => b.seq - a.seq);
+            if (free.length < active.length - want) {
               throw new AppError(409, 'slots_in_use', 'Cannot remove that many slots: some are occupied or held right now.');
             }
+            for (const s of free.slice(0, active.length - want)) tx.update(col('slots').doc(s.id), { is_active: false });
           }
+          patch.total_slots = want;
         }
-        const { rows: [out] } = await q.query(`${LOT_SELECT} WHERE l.id=$1`, [id]);
-        return out;
+        patch.booking_seq = (lot.booking_seq ?? 0) + 1; // serialises with simultaneous bookings at this lot
+        tx.update(col('parking_lots').doc(lotId), patch);
+        return view({ ...lot, ...patch }, holds);
       });
     },
 
     // Admin: every slot with its current state and who holds it.
     async occupancy(lotId) {
-      const { rows: [lot] } = await db.query(`SELECT id, name FROM parking_lots WHERE id=$1`, [lotId]);
+      const id = docId(lotId, 'not_found', 'Parking lot not found.');
+      const lot = rec(await col('parking_lots').doc(id).get());
       if (!lot) throw new AppError(404, 'not_found', 'Parking lot not found.');
-      const { rows } = await db.query(
-        `SELECT s.id, s.label, s.seq, s.is_active,
-                b.id AS booking_id, b.status AS booking_status, b.type, b.hold_expires_at, b.checked_in_at,
-                u.full_name, u.phone, u.plate_number
-           FROM slots s
-           LEFT JOIN LATERAL (
-             SELECT * FROM bookings b WHERE b.slot_id = s.id
-               AND (b.status='active' OR (b.status='held' AND b.hold_expires_at > now()))
-             LIMIT 1) b ON true
-           LEFT JOIN users u ON u.id = b.user_id
-          WHERE s.lot_id=$1 ORDER BY s.seq`, [lotId]);
-      return { lot, slots: rows.map((r) => ({ ...r, state: !r.is_active ? 'removed' : r.booking_status === 'active' ? 'occupied' : r.booking_status === 'held' ? 'held' : 'free' })) };
+      const slots = recs(await col('slots').where('lot_id', '==', id).get()).sort((a, b) => a.seq - b.seq);
+      const holds = recs(await col('slot_holds').where('lot_id', '==', id).get()).filter((h) => isTaken(h));
+      const holdBySlot = new Map(holds.map((h) => [h.id, h]));
+      const users = new Map();
+      const ids = [...new Set(holds.map((h) => h.user_id))];
+      if (ids.length) for (const s of await db.getAll(...ids.map((u) => col('users').doc(u)))) if (s.exists) users.set(s.id, rec(s));
+      return {
+        lot: { id: lot.id, name: lot.name },
+        slots: slots.map((s) => {
+          const h = holdBySlot.get(s.id);
+          const u = h ? users.get(h.user_id) ?? {} : {};
+          return {
+            id: s.id, label: s.label, seq: s.seq, is_active: s.is_active,
+            booking_id: h?.booking_id ?? null, booking_status: h?.status ?? null, type: h?.type ?? null,
+            hold_expires_at: h?.hold_expires_at ?? null, checked_in_at: h?.checked_in_at ?? null,
+            full_name: u.full_name ?? null, phone: u.phone ?? null, plate_number: u.plate_number ?? null,
+            state: !s.is_active ? 'removed' : h?.status === 'active' ? 'occupied' : h?.status === 'held' ? 'held' : 'free',
+          };
+        }),
+      };
     },
   };
+  return self;
 }

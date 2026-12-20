@@ -1,27 +1,20 @@
-import pg from 'pg';
+import { Firestore } from '@google-cloud/firestore';
 
-// Both the pool and a transaction handle expose query(text, params).
-export function createDb(connectionString, { max = 10 } = {}) {
-  const pool = new pg.Pool({ connectionString, max });
-  // Idle connections can be closed by the database (restart, scale-to-zero on free hosts such as Neon).
-  // Without this handler that event would crash the whole server. The pool simply opens a new connection.
-  pool.on('error', (err) => console.warn('[db] idle connection dropped:', err.message));
-  return {
-    query: (text, params) => pool.query(text, params),
-    async tx(fn) {
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        const result = await fn({ query: (t, p) => client.query(t, p) });
-        await client.query('COMMIT');
-        return result;
-      } catch (e) {
-        try { await client.query('ROLLBACK'); } catch { /* ignore */ }
-        throw e;
-      } finally {
-        client.release();
-      }
-    },
-    close: () => pool.end(),
-  };
+// Plain Firestore client using a service-account key (server side, so it bypasses security rules).
+// With FIRESTORE_EMULATOR_HOST set, the same client talks to the local emulator instead.
+export async function createDb(config) {
+  // Local try-out only: DEV_MEMORY_DB=1 keeps everything in memory (lost on restart). Never allowed in production.
+  if (process.env.DEV_MEMORY_DB === '1') {
+    if (process.env.NODE_ENV === 'production') throw new Error('DEV_MEMORY_DB is not allowed in production.');
+    const { FakeFirestore } = await import('../test/fakeFirestore.js');
+    console.warn('[dev] using the in-memory database; data is lost when the server stops.');
+    return new FakeFirestore();
+  }
+  const f = config.firebase;
+  const opts = { projectId: f.projectId || undefined, ignoreUndefinedProperties: true };
+  if (f.serviceAccount) {
+    opts.credentials = { client_email: f.serviceAccount.client_email, private_key: f.serviceAccount.private_key };
+    opts.projectId = opts.projectId || f.serviceAccount.project_id;
+  }
+  return new Firestore(opts);
 }

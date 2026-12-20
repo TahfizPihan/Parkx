@@ -5,7 +5,11 @@ export function loadConfig(env = process.env) {
   return {
     production,
     port: num(env.PORT, 3000),
-    databaseUrl: env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/smartparking',
+    firebase: {
+      projectId: env.FIREBASE_PROJECT_ID || '',
+      serviceAccount: parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT),
+    },
+    authCacheSec: num(env.AUTH_CACHE_SEC, 30),
     publicBaseUrl: env.PUBLIC_BASE_URL || 'http://localhost:3000',
     internalSecret: env.INTERNAL_SECRET || '',
     otp: {
@@ -46,6 +50,19 @@ export function loadConfig(env = process.env) {
   };
 }
 
+// FIREBASE_SERVICE_ACCOUNT = the downloaded key file's JSON, pasted as-is or base64-encoded.
+function parseServiceAccount(raw) {
+  if (!raw) return null;
+  const text = raw.trim().startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
+  try {
+    const j = JSON.parse(text);
+    if (!j.client_email || !j.private_key) throw new Error('missing client_email or private_key');
+    return j;
+  } catch (e) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT is not a valid service-account key: ' + e.message);
+  }
+}
+
 export function assertProductionSafe(config) {
   if (!config.production) return;
   const problems = [];
@@ -53,5 +70,6 @@ export function assertProductionSafe(config) {
   if (config.payment.provider === 'mock') problems.push('PAYMENT_PROVIDER=mock would accept fake payments');
   if (config.otp.pepper === 'dev-pepper') problems.push('OTP_PEPPER is not set');
   if (!config.internalSecret) problems.push('INTERNAL_SECRET is not set');
+  if (!config.firebase.serviceAccount && !process.env.FIRESTORE_EMULATOR_HOST) problems.push('FIREBASE_SERVICE_ACCOUNT is not set');
   if (problems.length) throw new Error('Unsafe production config: ' + problems.join('; '));
 }

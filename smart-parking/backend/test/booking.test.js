@@ -9,7 +9,8 @@ after(async () => { await ctx.close(); });
 const LAT = 23.78, LNG = 90.41;
 const book = (token, lot, extra = {}) => ctx.call('POST', '/bookings', { token, body: { lot_id: lot.id, type: 'instant', ...extra } });
 const minutesFromNow = (m) => new Date(Date.now() + m * 60000).toISOString();
-const shiftCheckin = (id, minutes) => ctx.db.query(`UPDATE bookings SET checked_in_at = now() - make_interval(secs => $2) WHERE id=$1`, [id, minutes * 60]);
+const shiftCheckin = (id, minutes) => ctx.data.patchBooking(id, { checked_in_at: new Date(Date.now() - minutes * 60000) });
+const setHold = (id, offsetMs) => ctx.data.patchBooking(id, { hold_expires_at: new Date(Date.now() + offsetMs) });
 
 test('lot list shows name, distance, total, available and price, nearest first', async () => {
   const far = await ctx.makeLot(admin.token, { name: 'Far Lot', lat: 23.80, lng: 90.43, total_slots: 5 });
@@ -50,7 +51,7 @@ test('CONCURRENCY: 12 drivers race for 3 slots -> exactly 3 win, each with a dif
   assert.equal(lost.length, 9);
   assert.ok(lost.every((r) => r.body.error.code === 'lot_full'));
   assert.equal(new Set(won.map((r) => r.body.slot)).size, 3, 'two drivers got the same slot');
-  const { rows } = await ctx.db.query(`SELECT count(*)::int AS n FROM bookings WHERE lot_id=$1 AND status='held'`, [lot.id]);
+  const rows = [{ n: (await ctx.data.heldFor(lot.id)).length }];
   assert.equal(rows[0].n, 3);
 });
 
@@ -70,7 +71,7 @@ test('instant booking: slot is released after 15 minutes with no charge, even wi
   assert.equal((await book(u2.token, lot)).body.error.code, 'lot_full');
 
   // 15 minutes pass (we move the clock by editing the stored expiry; no job runs)
-  await ctx.db.query(`UPDATE bookings SET hold_expires_at = now() - interval '1 second' WHERE id=$1`, [b1.id]);
+  await setHold(b1.id, -1000);
 
   const lots = await ctx.call('GET', '/lots', { token: u2.token });
   assert.equal(lots.body.lots.find((l) => l.id === lot.id).available_slots, 1, 'slot should read as free');
@@ -89,7 +90,7 @@ test('late arrival after the window cannot check in', async () => {
   const lot = await ctx.makeLot(admin.token);
   const u = await ctx.signup();
   const b = (await book(u.token, lot)).body;
-  await ctx.db.query(`UPDATE bookings SET hold_expires_at = now() - interval '1 second' WHERE id=$1`, [b.id]);
+  await setHold(b.id, -1000);
   const r = await ctx.call('POST', `/bookings/${b.id}/check-in`, { token: u.token, body: { lat: lot.lat, lng: lot.lng } });
   assert.equal(r.status, 409);
   assert.equal(r.body.error.code, 'not_held');
@@ -167,7 +168,7 @@ test('pre-booking cancellation: free early, fee when late; fee must be paid befo
   // 1) Free: more than 30 minutes before arrival.
   const u1 = await ctx.signup();
   const p1 = (await book(u1.token, lot, { type: 'prebook', arrival_time: minutesFromNow(90) })).body;
-  await ctx.db.query(`UPDATE bookings SET created_at = now() - interval '1 hour' WHERE id=$1`, [p1.id]); // past the 5-min grace
+  await ctx.data.patchBooking(p1.id, { created_at: new Date(Date.now() - 3600000) }); // past the 5-min grace
   const c1 = await ctx.call('POST', `/bookings/${p1.id}/cancel`, { token: u1.token });
   assert.equal(c1.body.status, 'cancelled');
   assert.equal(c1.body.amount_due, 0);
@@ -175,7 +176,7 @@ test('pre-booking cancellation: free early, fee when late; fee must be paid befo
   // 2) Late: arrival is 10 minutes away and the grace period has passed.
   const u2 = await ctx.signup();
   const p2 = (await book(u2.token, lot, { type: 'prebook', arrival_time: minutesFromNow(10) })).body;
-  await ctx.db.query(`UPDATE bookings SET created_at = now() - interval '1 hour' WHERE id=$1`, [p2.id]);
+  await ctx.data.patchBooking(p2.id, { created_at: new Date(Date.now() - 3600000) });
   const c2 = await ctx.call('POST', `/bookings/${p2.id}/cancel`, { token: u2.token });
   assert.equal(c2.body.status, 'cancelled_late');
   assert.equal(c2.body.amount_due, 20);
@@ -200,7 +201,7 @@ test('pre-booking no-show: fee is charged after the 15-minute window', async () 
   const lot = await ctx.makeLot(admin.token);
   const u = await ctx.signup();
   const p = (await book(u.token, lot, { type: 'prebook', arrival_time: minutesFromNow(30) })).body;
-  await ctx.db.query(`UPDATE bookings SET hold_expires_at = now() - interval '1 second' WHERE id=$1`, [p.id]);
+  await setHold(p.id, -1000);
   const r = await ctx.call('GET', `/bookings/${p.id}`, { token: u.token });
   assert.equal(r.body.status, 'no_show');
   assert.equal(r.body.amount_due, 20);
@@ -223,8 +224,8 @@ test('the background job releases expired holds and sends a one-time "expiring s
   const u1 = await ctx.signup(), u2 = await ctx.signup();
   const soon = (await book(u1.token, lot)).body;
   const gone = (await book(u2.token, lot)).body;
-  await ctx.db.query(`UPDATE bookings SET hold_expires_at = now() + interval '4 minutes' WHERE id=$1`, [soon.id]);
-  await ctx.db.query(`UPDATE bookings SET hold_expires_at = now() - interval '1 second' WHERE id=$1`, [gone.id]);
+  await setHold(soon.id, 4 * 60000);
+  await setHold(gone.id, -1000);
 
   assert.equal((await ctx.call('POST', '/internal/tick')).status, 403);
   assert.equal((await ctx.call('POST', '/internal/tick', { })).status, 403);

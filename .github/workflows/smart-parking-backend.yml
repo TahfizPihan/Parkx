@@ -8,19 +8,12 @@ on:
 
 jobs:
   test:
+    name: tests (in-memory Firestore stand-in)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
         working-directory: smart-parking/backend
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,5 +23,25 @@ jobs:
           cache-dependency-path: smart-parking/backend/package-lock.json
       - run: npm ci
       - run: npm test
-        env:
-          TEST_PG_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+
+  emulator:
+    name: tests (real Firestore emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: smart-parking/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: smart-parking/backend/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci
+      - run: npm install --no-save firebase-tools
+      - run: npx firebase emulators:exec --only firestore --project demo-smartparking "npm test"

@@ -11,7 +11,7 @@ async function parked(mins, userOverride) {
   const u = userOverride ?? (await ctx.signup());
   const b = (await ctx.call('POST', '/bookings', { token: u.token, body: { lot_id: lot.id, type: 'instant' } })).body;
   await ctx.call('POST', `/bookings/${b.id}/check-in`, { token: u.token, body: { lat: lot.lat, lng: lot.lng } });
-  await ctx.db.query(`UPDATE bookings SET checked_in_at = now() - make_interval(secs => $2) WHERE id=$1`, [b.id, mins * 60]);
+  await ctx.data.patchBooking(b.id, { checked_in_at: new Date(Date.now() - mins * 60000) });
   const out = (await ctx.call('POST', `/bookings/${b.id}/checkout`, { token: u.token })).body;
   return { u, b: out };
 }
@@ -49,7 +49,7 @@ test('a failed payment leaves the bill unpaid and can be retried; no receipt yet
   assert.equal((await ctx.call('GET', `/bookings/${b.id}`, { token: u.token })).body.status, 'checked_out');
   const ok = await ctx.call('POST', '/payments', { token: u.token, body: { booking_id: b.id, method: 'card' } });
   assert.equal(ok.body.status, 'succeeded');
-  const { rows } = await ctx.db.query(`SELECT status FROM payments WHERE booking_id=$1 ORDER BY created_at`, [b.id]);
+  const rows = await ctx.data.paymentsFor(b.id);
   assert.deepEqual(rows.map((r) => r.status), ['failed', 'succeeded']);
 });
 
@@ -58,10 +58,10 @@ test('paying twice (even simultaneously) charges once and issues one receipt', a
   const rs = await Promise.all([1, 2, 3, 4].map(() => ctx.call('POST', '/payments', { token: u.token, body: { booking_id: b.id, method: 'bkash' } })));
   assert.equal(rs.filter((r) => r.status === 200).length, 1);
   assert.ok(rs.filter((r) => r.status !== 200).every((r) => r.status === 409));
-  const { rows: pay } = await ctx.db.query(`SELECT count(*)::int AS n FROM payments WHERE booking_id=$1 AND status='succeeded'`, [b.id]);
-  const { rows: rec } = await ctx.db.query(`SELECT count(*)::int AS n FROM receipts WHERE booking_id=$1`, [b.id]);
-  assert.equal(pay[0].n, 1);
-  assert.equal(rec[0].n, 1);
+  const pay = (await ctx.data.paymentsFor(b.id)).filter((p) => p.status === 'succeeded');
+  const rec = await ctx.data.receiptsFor(b.id);
+  assert.equal(pay.length, 1);
+  assert.equal(rec.length, 1);
 });
 
 test('cannot pay for a booking that is not finished, or someone else\'s, or with an unknown method', async () => {
@@ -93,7 +93,7 @@ test('admin can add a lot, edit it, and change the total slot count', async () =
   assert.equal(shrink.body.total_slots, 2);
   const grow = await ctx.call('PATCH', `/admin/lots/${l.id}`, { token: admin.token, body: { total_slots: 3 } });
   assert.equal(grow.body.total_slots, 3);
-  const { rows } = await ctx.db.query(`SELECT count(*)::int AS n FROM slots WHERE lot_id=$1`, [l.id]);
+  const rows = [{ n: (await ctx.data.slotsFor(l.id)).length }];
   assert.equal(rows[0].n, 6, 'removed slots are re-used, not duplicated');
   assert.equal((await ctx.call('PATCH', `/admin/lots/${l.id}`, { token: admin.token, body: { lat: 999 } })).status, 400);
   assert.equal((await ctx.call('POST', '/admin/lots', { token: admin.token, body: { name: 'x', lat: 1, lng: 1, total_slots: 0 } })).status, 400);

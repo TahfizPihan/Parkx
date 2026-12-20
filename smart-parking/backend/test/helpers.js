@@ -1,25 +1,21 @@
 import crypto from 'node:crypto';
-import pg from 'pg';
 import { loadConfig } from '../src/config.js';
 import { createDb } from '../src/db.js';
-import { migrate } from '../src/migrate.js';
+import { colOf, recs, rec } from '../src/store.js';
+import { FakeFirestore } from './fakeFirestore.js';
+import { Firestore } from '@google-cloud/firestore';
 import { createPaymentProvider } from '../src/providers/payments.js';
 import { buildApp } from '../src/app.js';
 
-// Tests need a real PostgreSQL. Point TEST_PG_ADMIN_URL at one (default: local port 54329).
-const ADMIN_URL = process.env.TEST_PG_ADMIN_URL || 'postgres://postgres@127.0.0.1:54329/postgres';
+// By default tests run on the in-memory stand-in (test/fakeFirestore.js). With FIRESTORE_EMULATOR_HOST set
+// they run against the real Firestore emulator instead (npm run test:emulator), one project id per context.
+const useEmulator = !!process.env.FIRESTORE_EMULATOR_HOST;
 
 export async function makeCtx(env = {}) {
-  const dbName = 'sp_test_' + crypto.randomBytes(4).toString('hex');
-  const admin = new pg.Client({ connectionString: ADMIN_URL });
-  await admin.connect();
-  await admin.query(`CREATE DATABASE ${dbName}`);
-  await admin.end();
-
-  const url = ADMIN_URL.replace(/\/[^/]*$/, '/' + dbName);
-  const config = loadConfig({ NODE_ENV: 'test', DATABASE_URL: url, OTP_COOLDOWN_SEC: '0', INTERNAL_SECRET: 's3cret', ...env });
-  const db = createDb(url, { max: 20 });
-  await migrate(db);
+  const projectId = 'demo-sp-' + crypto.randomBytes(4).toString('hex');
+  const config = loadConfig({ NODE_ENV: 'test', FIREBASE_PROJECT_ID: projectId, AUTH_CACHE_SEC: '0', OTP_COOLDOWN_SEC: '0', INTERNAL_SECRET: 's3cret', ...env });
+  const db = useEmulator ? await createDb(config) : new FakeFirestore();
+  const col = colOf(db);
 
   const sent = [];
   const sms = { name: 'test', async send(to, message) { sent.push({ to, message }); } };
@@ -52,7 +48,7 @@ export async function makeCtx(env = {}) {
 
   async function makeAdmin() {
     const a = await signup();
-    await db.query(`UPDATE users SET role='admin' WHERE id=$1`, [a.user.id]);
+    await col('users').doc(a.user.id).update({ role: 'admin' });
     return a;
   }
 
@@ -64,12 +60,31 @@ export async function makeCtx(env = {}) {
 
   async function close() {
     await app.close();
-    await db.close();
-    const a = new pg.Client({ connectionString: ADMIN_URL });
-    await a.connect();
-    await a.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await a.end();
+    await db.terminate();
   }
 
-  return { app, db, config, call, sent, codeFor, signup, makeAdmin, makeLot, close };
+  // Test-only helpers that reach into the data the way the old SQL UPDATE/SELECTs did.
+  const data = {
+    col,
+    // Change fields on a booking and keep its slot_hold copy of hold_expires_at / checked_in_at in step.
+    async patchBooking(id, patch) {
+      const bref = col('bookings').doc(id);
+      const b = rec(await bref.get());
+      await bref.update(patch);
+      const holdPatch = {};
+      for (const k of ['hold_expires_at', 'checked_in_at']) if (k in patch) holdPatch[k] = patch[k];
+      if (Object.keys(holdPatch).length && b.slot_id) {
+        const href = col('slot_holds').doc(b.slot_id);
+        if ((await href.get()).exists) await href.update(holdPatch);
+      }
+    },
+    async otpsFor(phone) { return recs(await col('otp_codes').where('phone', '==', phone).get()); },
+    async expireOtps(phone) { for (const o of await this.otpsFor(phone)) await col('otp_codes').doc(o.id).update({ expires_at: new Date(Date.now() - 1000) }); },
+    async paymentsFor(bookingId) { return recs(await col('payments').where('booking_id', '==', bookingId).get()).sort((a, b) => a.created_at - b.created_at); },
+    async receiptsFor(bookingId) { return recs(await col('receipts').where('booking_id', '==', bookingId).get()); },
+    async slotsFor(lotId) { return recs(await col('slots').where('lot_id', '==', lotId).get()); },
+    async heldFor(lotId) { return recs(await col('bookings').where('lot_id', '==', lotId).where('status', '==', 'held').get()); },
+  };
+
+  return { app, db, data, config, call, sent, codeFor, signup, makeAdmin, makeLot, close };
 }

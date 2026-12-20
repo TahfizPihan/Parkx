@@ -1,22 +1,28 @@
-// In-app notifications are stored in the database (the app polls GET /notifications).
-// Push (FCM) is NOT wired: push() below is the single place to add it, using users.push_token.
-export async function notify(q, userId, bookingId, type, title, body) {
-  await q.query(
-    `INSERT INTO notifications (user_id, booking_id, type, title, body) VALUES ($1,$2,$3,$4,$5)`,
-    [userId, bookingId, type, title, body],
-  );
+import { colOf, recs } from '../store.js';
+
+// In-app notifications are stored under users/{id}/notifications (the app polls GET /notifications).
+// Push (FCM) is NOT wired: this is the single place to add it, using users.push_token.
+// `w` is a transaction or a batch (anything with .set()).
+export function notify(db, w, userId, bookingId, type, title, body) {
+  const ref = colOf(db)('users').doc(userId).collection('notifications').doc();
+  w.set(ref, { booking_id: bookingId, type, title, body, read_at: null, created_at: new Date() });
 }
 
 export function createNotifications({ db }) {
+  const col = colOf(db);
   return {
     async list(userId) {
-      const { rows } = await db.query(
-        `SELECT id, booking_id, type, title, body, read_at, created_at
-           FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 50`, [userId]);
-      return rows;
+      const qs = await col('users').doc(userId).collection('notifications').orderBy('created_at', 'desc').limit(50).get();
+      return recs(qs);
     },
     async markAllRead(userId) {
-      await db.query(`UPDATE notifications SET read_at=now() WHERE user_id=$1 AND read_at IS NULL`, [userId]);
+      const qs = await col('users').doc(userId).collection('notifications').where('read_at', '==', null).get();
+      const now = new Date();
+      for (let i = 0; i < qs.docs.length; i += 400) {
+        const batch = db.batch();
+        for (const d of qs.docs.slice(i, i + 400)) batch.update(d.ref, { read_at: now });
+        await batch.commit();
+      }
     },
   };
 }

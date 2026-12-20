@@ -11,6 +11,7 @@ import { createBookings } from './services/bookings.js';
 import { createPayments } from './services/payments.js';
 import { createNotifications } from './services/notifications.js';
 import { tick } from './jobs.js';
+import { colOf } from './store.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -31,8 +32,7 @@ export async function buildApp({ db, config, sms, provider, logger = false }) {
     if (err.validation || err.statusCode === 400 || err.code === 'FST_ERR_CTP_INVALID_JSON_BODY') {
       return reply.status(400).send({ error: { code: 'bad_request', message: 'The request was not valid.' } });
     }
-    // Postgres "invalid input syntax for type uuid" etc. means the client sent a bad id.
-    if (err.code === '22P02') return reply.status(404).send({ error: { code: 'not_found', message: 'Not found.' } });
+    if (process.env.SP_DEBUG_ERRORS) console.error(err);
     req.log.error(err);
     return reply.status(500).send({ error: { code: 'server_error', message: 'Something went wrong. Please try again.' } });
   });
@@ -62,7 +62,7 @@ export async function buildApp({ db, config, sms, provider, logger = false }) {
   app.get('/me', user, async (req) => publicUser(req.user));
   app.patch('/me', user, async (req) => auth.updateProfile(req.user.id, { ...publicUser(req.user), ...(req.body ?? {}) }));
   app.put('/me/push-token', user, async (req) => {
-    await db.query(`UPDATE users SET push_token=$2 WHERE id=$1`, [req.user.id, String(req.body?.token ?? '').slice(0, 500) || null]);
+    await colOf(db)('users').doc(req.user.id).update({ push_token: String(req.body?.token ?? '').slice(0, 500) || null });
     return { ok: true };
   });
 

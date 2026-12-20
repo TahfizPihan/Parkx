@@ -40,7 +40,7 @@ test('new phone without sign-up details is rejected', async () => {
 
 test('the OTP is never stored in plain text', async () => {
   await ctx.signup('01712000003');
-  const { rows } = await ctx.db.query(`SELECT code_hash FROM otp_codes WHERE phone='+8801712000003'`);
+  const rows = await ctx.data.otpsFor('+8801712000003');
   const code = ctx.codeFor('+8801712000003');
   assert.ok(rows.length >= 1);
   assert.ok(!rows[0].code_hash.includes(code));
@@ -74,7 +74,7 @@ test('a code works once only (no replay)', async () => {
 test('an expired code is rejected', async () => {
   const phone = '01712000006';
   await ctx.call('POST', '/auth/request-otp', { body: { phone, full_name: 'A B', plate_number: 'DHAKA 1234', driving_license: 'DL12345' } });
-  await ctx.db.query(`UPDATE otp_codes SET expires_at = now() - interval '1 second' WHERE phone='+8801712000006'`);
+  await ctx.data.expireOtps('+8801712000006');
   const r = await ctx.call('POST', '/auth/verify-otp', { body: { phone, code: ctx.codeFor('+8801712000006') } });
   assert.equal(r.body.error.code, 'otp_expired');
 });
