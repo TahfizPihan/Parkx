@@ -84,7 +84,7 @@ class _LoginScreenState extends State<LoginScreen> {
             const SizedBox(height: 32),
             const Icon(Icons.local_parking, size: 56, color: Color(0xFF0F766E)),
             const SizedBox(height: 12),
-            const Text('Smart Parking', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800)),
+            const Text('ParkX', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800)),
             const SizedBox(height: 4),
             Text(
               _codeSent ? 'Enter the 6-digit code sent to your phone.' : 'Find, book and pay for parking in Dhaka.',

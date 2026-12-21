@@ -1,5 +1,5 @@
 name: smart_parking
-description: Smart Parking app for Bangladesh (OTP login, OpenStreetMap, live parking meter).
+description: ParkX smart parking app for Bangladesh (OTP login, OpenStreetMap, live parking meter).
 publish_to: none
 version: 1.0.0+1
 

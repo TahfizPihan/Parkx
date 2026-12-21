@@ -1,4 +1,4 @@
-name: Smart Parking build APK
+name: ParkX build APK
 
 on:
   push:
@@ -33,13 +33,15 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Check API address
+      - name: Choose API address
         env:
-          API_BASE: ${{ secrets.API_BASE }}
+          API_BASE_SECRET: ${{ secrets.API_BASE }}
         run: |
-          if [ -z "$API_BASE" ]; then
-            echo "::error::Add the repository secret API_BASE (your deployed backend URL, e.g. https://smart-parking-api.onrender.com). See README."
-            exit 1
+          if [ -z "$API_BASE_SECRET" ]; then
+            echo "::warning::Secret API_BASE is not set. The APK is built with a placeholder address (https://api-not-set.invalid), so the screens open but login cannot work. Add the secret API_BASE (your deployed backend URL) and run this workflow again."
+            echo "API_BASE=https://api-not-set.invalid" >> "$GITHUB_ENV"
+          else
+            echo "API_BASE=$API_BASE_SECRET" >> "$GITHUB_ENV"
           fi
 
       - run: flutter pub get
@@ -50,23 +52,21 @@ jobs:
         run: dart run tool/bootstrap_android.dart
 
       - name: Build release APK
-        env:
-          API_BASE: ${{ secrets.API_BASE }}
         run: |
           flutter build apk --release --dart-define=API_BASE="$API_BASE"
-          cp build/app/outputs/flutter-apk/app-release.apk SmartParking.apk
+          cp build/app/outputs/flutter-apk/app-release.apk ParkX.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartParking-apk
-          path: smart-parking/app/SmartParking.apk
+          name: ParkX-apk
+          path: smart-parking/app/ParkX.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('smartparking-build-{0}', github.run_number) }}
-          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Smart Parking app build {0}', github.run_number) }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('parkx-build-{0}', github.run_number) }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('ParkX app build {0}', github.run_number) }}
           prerelease: ${{ github.ref_type != 'tag' }}
-          files: smart-parking/app/SmartParking.apk
+          files: smart-parking/app/ParkX.apk

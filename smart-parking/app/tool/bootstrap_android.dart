@@ -1,4 +1,4 @@
-// Creates the Android project and adds what Smart Parking needs.
+// Creates the Android project and adds what ParkX needs.
 //
 //   dart run tool/bootstrap_android.dart              (HTTPS backend, normal)
 //   dart run tool/bootstrap_android.dart --cleartext  (plain http backend, local testing only)
@@ -7,7 +7,7 @@
 // Pure Dart: works the same on Windows, macOS, Linux and GitHub Actions.
 import 'dart:io';
 
-const _appName = 'Smart Parking';
+const _appName = 'ParkX';
 
 Future<void> main(List<String> args) async {
   final cleartext = args.contains('--cleartext');
@@ -16,7 +16,7 @@ Future<void> main(List<String> args) async {
     stdout.writeln('> flutter create (android only)');
     final r = await Process.run(
       'flutter',
-      ['create', '--platforms=android', '--org=com.smartparking', '--project-name=smart_parking', '.'],
+      ['create', '--platforms=android', '--org=com.parkx', '--project-name=smart_parking', '.'],
       runInShell: true,
     );
     stdout.write(r.stdout);

@@ -49,7 +49,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final s = context.watch<Session>();
     return Scaffold(
       appBar: AppBar(
-        title: Text(s.firstName.isEmpty ? 'Smart Parking' : 'Hi, ${s.firstName}'),
+        title: Text(s.firstName.isEmpty ? 'ParkX' : 'Hi, ${s.firstName}'),
         actions: [
           IconButton(
             tooltip: 'Notifications and history',

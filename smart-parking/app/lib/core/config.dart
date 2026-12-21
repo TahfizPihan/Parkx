@@ -8,4 +8,4 @@ const double defaultLat = 23.8103;
 const double defaultLng = 90.4125;
 
 /// Required by the OpenStreetMap tile policy: identify your app, not a generic default.
-const String tileUserAgent = 'com.smartparking.app';
+const String tileUserAgent = 'com.parkx.app';
