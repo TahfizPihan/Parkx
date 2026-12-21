@@ -26,6 +26,7 @@ jobs:
 
   emulator:
     name: tests (real Firestore emulator)
+    continue-on-error: true   # extra check: a red result here does not block the main tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

@@ -59,7 +59,7 @@ class ReceiptScreen extends StatelessWidget {
               ),
             const Divider(height: 24),
             Row(children: [
-              const Text_Row('Total', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              const Text('Total', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const Spacer(),
               Text(taka(d['amount'] as int), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
             ]),

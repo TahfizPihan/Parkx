@@ -13,7 +13,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: FIREBASE_PROJECT_ID
-        sync: false
+        value: parkx-842304
       - key: FIREBASE_SERVICE_ACCOUNT   # paste the service-account JSON key (keep it secret)
         sync: false
       - key: OTP_PEPPER
